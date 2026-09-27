@@ -1,0 +1,1 @@
+Generated from the MiniGuardian documentation; edits made here are overwritten. © 2026 Jose Almendarez / Jayce Automata Research. Proprietary — [license](https://github.com/josealm77/miniguardian-releases/blob/main/LICENSE).
