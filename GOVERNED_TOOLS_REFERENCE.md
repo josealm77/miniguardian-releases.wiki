@@ -6,7 +6,7 @@
 
 ## What Is the Governed Tool System?
 
-> This page covers the **29 tools an AI can call** through MiniGuardian's
+> This page covers the **51 tools an AI can call** through MiniGuardian's
 > approval gate. For **which AI programs** MiniGuardian recognises and governs
 > (Claude Code, opencode, Cursor, Aider, and 60+ more), see the
 > [AI Containment Manual §14.12](AI_CONTAINMENT_MANUAL#1412-recognised-ai-programs).
@@ -87,7 +87,7 @@ The `mg-mcp-bridge` binary fronts the daemon's `ToolRegistry` to any Model Conte
 MCP client ──STDIO(MCP JSON-RPC)──> mg-mcp-bridge ──AF_UNIX(token)──> daemon tool:invoke ──> ToolRegistry
 ```
 
-- `tools/list` advertises all 29 tools with JSON schemas
+- `tools/list` advertises all 51 tools with JSON schemas
 - `tools/call` maps to `tool:invoke <name> <json>` on the auth socket
 - Write/exec/delete/network calls return MCP `remotePending: true` with the approval ID
 - Approval stays human-owned and out-of-band — no MCP client can auto-approve its own mutations
@@ -102,6 +102,30 @@ sudo mg-cli --curated-dev --deterministic --share-data --workspace ~ /path/to/ai
 
 ---
 
+### Internet from a governed session (`[session_egress]`)
+
+Off by default. With `[session_egress] enabled = true` in
+`/etc/miniguard/miniguard.toml` and `sudo mg-cli`, the agent's commands share
+a private network that holds only loopback and MiniGuardian's proxy:
+
+- **Lookups:** `curl`, `pip`, `npm` and `git` reach the internet through
+  `HTTPS_PROXY`. The first visit to each new site asks the owner once per
+  session (`sudo mg-cli session review`). `extra_hosts` never ask.
+- **Fail closed:** a program that ignores the proxy has no network.
+- **`preview_port {port}`** (asks first): the session's one dev-server port
+  (`[session_egress] dev_port`, default 3000) becomes
+  `http://127.0.0.1:<port>/` on the owner's computer.
+  - The governor holds that port for the whole session.
+  - Connections from other AI sessions are refused.
+  - Output that looks like a secret ends the connection and raises a desktop
+    notice.
+  - Every connection is recorded.
+- **`git push` asks the owner every time.** Use HTTPS remotes with a
+  repo-scoped token. SSH (port 22) is blocked and SSH keys stay hidden.
+- **Records:** every connection is in `mgx` under `-- egress (AI sessions) --`.
+
+The agent process's own connection to its model is unchanged.
+
 ## Human Approval Flow
 
 When a write/exec/delete/system/network tool is invoked, it queues instead of
@@ -115,14 +139,25 @@ Preview: ...
 
 A human then decides, out of band — never the agent:
 
-- **Desktop pop-up.** The logged-in user gets a notification; clicking it (or
-  its **Review** button, where the desktop shows buttons) opens a terminal
-  running `sudo -k miniguard-status --approvals` — one screen for daemon calls,
-  unregistered tools and every `mg-cli` session's queue, password asked every
-  time. The notification itself approves nothing, so a forged click cannot
-  approve. On a notification server without click support the notification
-  text says which command to run. Pop-ups are coalesced (one per review
-  target at most every 2 minutes).
+- **Desktop pop-up.** The logged-in user gets a notification with
+  **Approve**, **Deny** and **Review** (on desktops that draw no notification
+  buttons, such as COSMIC, clicking it opens a small dialog with the same
+  choices):
+  - for an `mg-cli` session's item, Approve / Deny run
+    `pkexec mg-cli session approve|reject <id>`: your password decides, so a
+    forged click can only raise the password prompt. A group of file actions
+    also offers **Approve all**;
+  - for a governed tool call waiting in the daemon, Approve / Deny resolve
+    that one queued call directly, without a password. Only root or a desktop
+    user's own processes may answer; a governed AI session and anything the
+    daemon started (plugins) are refused;
+  - **Review** opens a terminal running `sudo -k miniguard-status --approvals`:
+    one screen for daemon calls, unregistered tools and every session's queue.
+
+  From beta-31, a pop-up whose item was already decided (in the TUI or another
+  pop-up) says so and asks no password. On a notification server without
+  click support the notification text says which command to run. Pop-ups are
+  coalesced (one per review target at most every 2 minutes).
 - **TUI.** `sudo miniguard-status`, press `t` (Tool Approvals): `↑`/`↓` select,
   `Enter` approve, `x` reject. Governed tool calls are listed as `call`.
 - **Auth socket** (token first line):
@@ -131,6 +166,29 @@ A human then decides, out of band — never the agent:
   sudo sh -c '{ printf "%s\n" "$(cat /run/jayce-operator/miniguard.sock.token)"; echo "tool:approve tool-0"; } | socat - UNIX-CONNECT:/run/jayce-operator/miniguard.sock'
   sudo sh -c '{ printf "%s\n" "$(cat /run/jayce-operator/miniguard.sock.token)"; echo "tool:reject tool-0"; } | socat - UNIX-CONNECT:/run/jayce-operator/miniguard.sock'
   ```
+
+**Dangerous items (beta-32).** Every queued item is checked by
+`miniguard/src/approval_risk.rs`, a fixed set of rules with no model. An item is
+**red** when it deletes or overwrites a disk, home or system folder, runs code
+you cannot see (decoded text or `curl … | sh`), touches credentials
+(`~/.ssh`, `~/.aws`, `~/.gnupg`, `/etc/shadow`, …), makes something run again
+later (shell rc files, autostart, systemd, cron, `.git/hooks`,
+`authorized_keys`), gains root or leaves the sandbox, hands the machine to a
+remote party, or sends credentials out. A red item:
+
+- has a red pop-up (`⚠ DANGEROUS — …`) listing its reasons in plain words, with
+  hidden text shown decoded, and no Approve or Approve all button: **Review…**
+  opens a dialog where you type the item's name (the file's base name, or the
+  tool name);
+- is approved on every path only with that name: `tool:approve <id>` and the
+  session socket refuse it otherwise ("dangerous item: confirm with its
+  name"); from a terminal, `sudo mg-cli session approve <id> --confirm <name>`;
+- is never approved by Approve all, a group, the timed window or an
+  auto-approve rule.
+
+A Deny that ends the governed session is labelled `Deny — stops the AI
+session` and asks once more. After 10 approvals in 5 minutes, a red prompt
+adds "You have approved N items in the last 5 minutes. Read this one."
 
 Tool calls queued inside an `mg-cli` session (the hook bridge) live in that
 session's own registry: decide them with `sudo mg-cli session review`, which
@@ -179,7 +237,8 @@ max_window_minutes = 30
 | Earned trust | `write_file`, `edit_file`, `append_file`, `create_dir`, `apply_patch`, `doc_*` |
 | Timed window | the earned set plus `copy_file`, `ingest_file`, `ingest_document` |
 
-**Never auto-approved, whatever the config:** `run_command`, `network_fetch`,
+**Never auto-approved, whatever the config:** any red (dangerous) item, see
+above; `run_command`, `network_fetch`,
 `ingest_link`, `setenv`; relative paths or paths containing `..`; and any path
 whose literal *or symlink-resolved* form is sensitive — shell rc files, `.ssh`,
 `.gnupg`, `.git/hooks`, `.claude`, `.config`, `.local/share`, `.local/bin`,
@@ -187,19 +246,24 @@ whose literal *or symlink-resolved* form is sensitive — shell rc files, `.ssh`
 `/root`, `/run`, MiniGuardian's own state, and similar. Deletes and moves are
 only ever approved by an explicit rule.
 
-## Complete Tool List (29 Tools)
+## Complete Tool List (52 Tools)
 
 > **Ported from the Jayce SDK.** The TRust Smart Terminal was vendored from the SDK's
 > `trust_core` into the `trust_terminal` crate, and the governed-tool layer was
 > extended here (covert-channel hard-deny, taint window, fixed `PATH` for
-> `run_command`). The SDK registers four more tool families that this build does
-> **not** register: action/editing (`action_tools`), browser (`browser_tools`),
-> research/ingest pipeline (`research_tools`) and web development (`web_tools`), about
-> 5,200 lines in total (tool names include `governed_fetch`, `governed_scrape`,
-> `governed_run`, `browser_action_click`, `browser_governed_js_eval`). No document or
-> changelog records why they were left out. The 29 tools below are what this build offers.
+> `run_command`). The SDK registers four more tool families. From the action/editing
+> family, `batch_edit` and `apply_template` were ported (2026-10-07, reworked; see
+> "Multi-File and Template Tools" below). The rest of that family was left out because
+> its tools did not do what they said: `smart_edit`, `refactor_code` and
+> `semantic_patch` reported "applied" for operations they never performed or did by
+> plain substring replacement, `structured_insert` replaced an unparseable JSON file
+> with `{}`, `governed_run` claimed network/CPU/file isolation it never set up, and
+> `governed_fs_action` deleted every empty file in a folder as "unused assets";
+> `safe_replace` duplicates `doc_regex_replace`. The 52 tools below are what this
+> build offers (19 read-only, 33 approval-gated; counted from the registry
+> 2026-11-13).
 
-### Read-Only Tools (10) — Auto-approve, still audited
+### Read-Only Tools (18) — Auto-approve, still audited
 
 | Tool | Description | Parameters |
 |------|-------------|------------|
@@ -213,8 +277,16 @@ only ever approved by an explicit rule.
 | `list_env` | List environment variable names | *(no parameters)* |
 | `getenv` | Read the value of an environment variable | `name` (required) |
 | `git_status` | Read-only git status for the current repo | `path` (optional) |
+| `git_log` | Show recent git commit history | `path` (required), `count` (optional, default 10), `args` (optional) |
+| `git_diff` | Show working-tree or ref-range diff | `path` (required), `ref` (optional) |
+| `git_blame` | Show line-by-line authorship for a file | `path` (required), `start_line` (optional), `end_line` (optional) |
+| `systemctl_status` | Show systemd status for a service | `service` (required) |
+| `clipboard_read` | Read the desktop clipboard | *(no parameters)* |
+| `memory_search` | Semantic search over the `mg-mem` knowledge graph | `query` (required), `top_k` (optional, default 5) |
+| `memory_recall` | List or search memories by tag | `tag` (optional), `limit` (optional, default 20) |
+| `calc` | Evaluate an arithmetic or geometry expression | `op` (required: `add`, `sub`, `mul`, `div`, `mod`, `pow`, `max`, `min`, `sqrt`, area/perimeter/volume ops …), `a`, `b`, `w`, … (optional operands) |
 
-### Write Tools (8) — Require human approval
+### Write Tools (10) — Require human approval
 
 | Tool | Description | Parameters |
 |------|-------------|------------|
@@ -226,19 +298,42 @@ only ever approved by an explicit rule.
 | `copy_file` | Copy a file or directory to a destination | `source` (required), `destination` (required), `recursive` (optional) |
 | `move_file` | Move or rename a file or directory | `source` (required), `destination` (required) |
 | `delete_file` | Delete a file | `path` (required) |
+| `git_commit` | Stage all changes and create a git commit | `path` (required), `message` (required) |
+| `screenshot` | Capture a screenshot to a file | `output` (required) |
 
-### Execute Tools (2) — Require human approval
+### Execute Tools (5) — Require human approval
 
 | Tool | Description | Parameters |
 |------|-------------|------------|
 | `run_command` | Run a shell command | `command` (required), `cwd` (optional) |
 | `setenv` | Set an environment variable; empty value unsets it | `name` (required), `value` (optional) |
+| `run_tests` | Run the project's test suite (auto-detects cargo/npm/etc) | `path` (required), `tool` (optional), `args` (optional) |
+| `lint` | Run the project's linter (auto-detects cargo/npm/etc) | `path` (required), `tool` (optional), `args` (optional) |
+| `build` | Build the project (auto-detects cargo/npm/make/go) | `path` (required), `tool` (optional), `args` (optional) |
 
-### Network Tools (1) — Require human approval
+### Network Tools (6) — Require human approval
 
 | Tool | Description | Parameters |
 |------|-------------|------------|
 | `network_fetch` | Fetch a URL over HTTP(S), bounded response | `url` (required), `max_bytes` (optional, default 8192, hard cap 1 MiB) |
+| `web_search` | Search the web (DuckDuckGo lite fallback; configure `MINIGUARD_SEARCH_API` for structured results) | `query` (required), `count` (optional, default 5) |
+| `browser_visit` | Fetch a rendered page (Chromium headless, fallback to curl) | `url` (required), `max_bytes` (optional, default 200 KB) |
+| `rss_fetch` | Fetch an RSS/Atom feed | `url` (required), `count` (optional, default 10) |
+| `git_push` | Push the current branch to its upstream | `path` (required), `remote` (optional, default `origin`), `branch` (optional) |
+| `send_email` | Send a plain-text email via sendmail/msmtp if configured | `to` (required), `subject` (required), `body` (required), `from` (optional) |
+
+### System / Desktop Tools (2) — Require human approval
+
+| Tool | Description | Parameters |
+|------|-------------|------------|
+| `send_notification` | Send a desktop notification to the operator | `title` (required), `body` (required), `urgency` (optional, default `normal`) |
+| `clipboard_write` | Write text to the desktop clipboard | `text` (required) |
+
+### Memory Management (1) — Requires human approval
+
+| Tool | Description | Parameters |
+|------|-------------|------------|
+| `memory_forget` | Delete a memory entry from the `mg-mem` graph by id | `id` (required) |
 
 ### Governed Document Tools (5) — Apodeixis mission-gated
 
@@ -251,6 +346,17 @@ These tools carry sealed Apodeixis missions that proof-check arguments before ex
 | `doc_replace_range` | Replace a range of lines (start..end inclusive) | `path` (required), `start_line` (required), `end_line` (required), `content` (required) | Required |
 | `doc_regex_replace` | Replace all regex matches in a document | `path` (required), `pattern` (required), `new` (required), `count` (optional, 0=all) | Required |
 | `doc_format_edit` | Edit a heading-delimited section (markdown/list aware) | `path` (required), `section` (required), `content` (required) | Required |
+
+---
+
+### Multi-File and Template Tools (2) — require human approval
+
+Paths are relative to the workspace; absolute paths and `..` are refused.
+
+| Tool | Description | Parameters | Approval |
+|------|-------------|------------|----------|
+| `batch_edit` | Same edit in several files: `replace` (literal), `regex_replace`, or `remove_lines` (drop lines containing the pattern). Files without a match are left untouched; one bad path refuses the whole batch before any write. Max 100 files. | `paths` (required, comma-separated), `operation` (required), `pattern` (required), `new` (optional) | Required |
+| `apply_template` | Create a new file from a template (`rust_crate`, `python_pkg`, `config_toml`, `plugin_manifest`, `readme`). Never overwrites: fails if the file exists. | `path` (required), `template` (required), `variables` (optional, `name=..,author=..,description=..`) | Required |
 
 ---
 
@@ -334,7 +440,7 @@ Agent invokes tool
 | Capability | Auto-execute? | Examples |
 |-----------|--------------|----------|
 | `ReadOnly` | Yes (audited) | read_file, list_files, grep, tree, glob, file_metadata, list_env, getenv, git_status, doc_read_lines |
-| `WriteFile` | No (approval required) | write_file, edit_file, append_file, apply_patch, create_dir, copy_file, move_file, doc_insert_line, doc_replace_range, doc_regex_replace, doc_format_edit |
+| `WriteFile` | No (approval required) | write_file, edit_file, append_file, apply_patch, create_dir, copy_file, move_file, doc_insert_line, doc_replace_range, doc_regex_replace, doc_format_edit, batch_edit, apply_template |
 | `ExecuteCommand` | No (approval required) | run_command |
 | `DeleteFile` | No (approval required, double-confirm) | delete_file |
 | `NetworkAccess` | No (approval required) | network_fetch |
@@ -416,7 +522,7 @@ sudo cp target/x86_64-unknown-linux-musl/release/mg-mcp-bridge /usr/local/bin/
 
 Architecture: `MCP client ──STDIO(MCP JSON-RPC)──> mg-mcp-bridge ──AF_UNIX(token)──> daemon`
 
-- Advertises all 29 tools with JSON schemas
+- Advertises all 31 tools with JSON schemas
 - Write/exec/delete/network calls return MCP `remotePending: true`
 - Approval stays human-owned — no MCP client can auto-approve its own mutations
 - No third-party code bundled; uses the open MCP protocol as a plain client
@@ -425,7 +531,7 @@ Architecture: `MCP client ──STDIO(MCP JSON-RPC)──> mg-mcp-bridge ──A
 
 ## Files
 
-- `trust_terminal/src/terminal/smart_terminal/tool_system.rs` — ToolRegistry core, all 29 tools, missions, audit
+- `trust_terminal/src/terminal/smart_terminal/tool_system.rs` — ToolRegistry core, missions, audit; the 52 tools are defined there, in `expanded_tools.rs` and in `action_tools.rs`
 - `miniguard/src/bin/mg_trust_tool.rs` — CLI access to the tool system via daemon socket
 - `miniguard/src/bin/mg_mcp_bridge.rs` — MCP bridge for any MCP-capable client
 - `miniguard/src/approval_prompt.rs` + `scripts/mg-approval-prompt.sh` — desktop Review pop-up

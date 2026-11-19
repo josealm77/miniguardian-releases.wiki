@@ -16,9 +16,54 @@ Almendarez**, Jayce Automata Research.
 - **Self-protection.** Sealed immutable binaries, a hash manifest, an
   independent antifreeze sentinel, shadow copies of critical files and a
   hash-chained audit log.
+- **Attack immunity.** It acts during an attack and learns from it:
+  - ransomware is paused mid-run and the files are restored;
+  - an attack it stopped once is refused at its first step next time, after
+    a restart and under a new name or path;
+  - every attack it survives makes the machine harder to attack again;
+  - a persistent outside attacker is recognised by what it goes after, even
+    when it changes its IP, tools and timing (campaign memory; reports only
+    until you switch it to live).
+- **Dangerous approvals can't be approved by reflex.** Destructive commands,
+  hidden code, your credentials and anything that would run again after a
+  restart are shown in red with the reason, and are approved only by typing
+  the item's name.
+- **Your machines watch each other.** `sudo mg-fleet` puts your machines in
+  one fleet; each sends a signed heartbeat, and a machine that goes silent or
+  changes is flagged when two others agree. No machine acts on another.
+- **It explains itself.** `sudo mg-explain` says what MiniGuardian decided
+  and why, starting with one line per part, and for confirmed rooted malware
+  lists the steps to remove it.
+- **Kernel judge.** An independent copy of the decision engines runs in its
+  own small VM and must agree with every decision, so taking over root alone
+  is not enough to change what MiniGuardian decides.
+- **Supply-chain protection.** Dependencies of plugins and AI sessions are
+  checked against their pinned checksums before anything runs (Rust, Python,
+  Node, git). If a bad package gets in anyway, it has no network of its own
+  and can't quietly send your secrets anywhere.
+- **Supply-chain scan of the whole machine.** `sudo mg-supply host-scan`
+  checks your projects, installed tools and system packages against public
+  advisory databases, and every system file against what its package
+  installed. It writes a local report with the fix for each finding and
+  never sends anything anywhere.
+- **Controlled internet.** Plugin commands, and AI agents' commands when you
+  opt in, reach the internet only through MiniGuardian's proxy:
+  - one pop-up per new site;
+  - every connection recorded;
+  - programs that go around the proxy have no network.
 - **Jayce kernel engines.** The daemon runs the kernel's engines in-process at
   1 kHz, including the Impossible State Detector, the Predictive Execution
   Horizon and the Self-Healing Causality Mesh, and the dashboard shows them live.
+
+**Tested, not just claimed:**
+- **126 documented security features.**
+- **A 525-scenario red-team campaign:** 525 of 525 passed, all stable.
+- **A decision benchmark:** 170 of 170 correct, before and after the attack
+  traffic.
+- **A live repeat drill:** ransomware, a rootkit, a malicious download and
+  cron persistence were each refused at the first step after a restart.
+
+Details are in the [developer manual](OPEN-PLUGIN-DEVELOPER-MANUAL#10-how-secure-is-it-honestly).
 
 **What it does not do:** MiniGuardian raises the cost of an attack and
 constrains AI tools. It cannot stop an attacker who already has root on the
@@ -30,7 +75,7 @@ This repository holds the **signed beta packages** (under
 and Jayce kernel source code is private; reviewers and partners can ask for
 access.
 
-## Install the beta (0.9.1-beta-10)
+## Install the beta (0.9.1-beta-37)
 
 Copy and paste the block for your distro. It downloads the package, the
 checksums, the signature and the public key, verifies them, and installs only
@@ -38,25 +83,27 @@ if everything checks out.
 
 **Ubuntu, Pop!_OS, Debian**
 ```bash
-mkdir -p ~/miniguard-0.9.1-beta-10 && cd ~/miniguard-0.9.1-beta-10
-for f in miniguard_0.9.1-beta-10_amd64.deb SHA256SUMS SHA256SUMS.asc JAYCE_RELEASE.asc; do
-  wget -q https://github.com/josealm77/miniguardian-releases/releases/download/v0.9.1-beta-10/$f
+mkdir -p ~/miniguard-0.9.1-beta-37 && cd ~/miniguard-0.9.1-beta-37
+for f in miniguard_0.9.1-beta-37_amd64.deb SHA256SUMS SHA256SUMS.asc JAYCE_RELEASE.asc; do
+  wget -q https://github.com/josealm77/miniguardian-releases/releases/download/v0.9.1-beta-37/$f
 done
 gpg --import JAYCE_RELEASE.asc
 gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missing \
-  && sudo apt install ./miniguard_0.9.1-beta-10_amd64.deb
+  && sudo apt install ./miniguard_0.9.1-beta-37_amd64.deb
 ```
 
+<!-- fedora-install-start -->
 **Fedora, RHEL, AlmaLinux, Rocky**
 ```bash
-mkdir -p ~/miniguard-0.9.1-beta-10 && cd ~/miniguard-0.9.1-beta-10
-for f in miniguard-0.9.1-10.x86_64.rpm SHA256SUMS SHA256SUMS.asc JAYCE_RELEASE.asc; do
-  curl -fsSLO https://github.com/josealm77/miniguardian-releases/releases/download/v0.9.1-beta-10/$f
+mkdir -p ~/miniguard-0.9.1-beta-37 && cd ~/miniguard-0.9.1-beta-37
+for f in miniguard-0.9.1-37.x86_64.rpm SHA256SUMS SHA256SUMS.asc JAYCE_RELEASE.asc; do
+  curl -fsSLO https://github.com/josealm77/miniguardian-releases/releases/download/v0.9.1-beta-37/$f
 done
 gpg --import JAYCE_RELEASE.asc
 gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missing \
-  && sudo dnf install ./miniguard-0.9.1-10.x86_64.rpm
+  && sudo dnf install ./miniguard-0.9.1-37.x86_64.rpm
 ```
+<!-- fedora-install-end -->
 
 `gpg --verify` must print **Good signature from "Jayce Automata Research"**
 using key `962FD600CF524AA8B610E06B7D7EE65D52E1182E`
@@ -65,10 +112,46 @@ shows a different key, stop and don't install. A warning that the key "is not
 certified with a trusted signature" is normal the first time; comparing the
 fingerprint above is what establishes trust.
 
-Then open the dashboard with `sudo miniguard-status` and run an AI tool
+Then tell MiniGuardian what the machine is for — `sudo mg-setup` (workstation,
+server, drone or vehicle; it picks the protection numbers and the folders that
+get ransomware pre-write copies). Until you do, the dashboard says "profile not
+chosen".
+
+Open the dashboard with `sudo miniguard-status` and run an AI tool
 governed with `sudo mg-cli claude` (or `opencode`, and others). Start with the
 [TUI User Guide](TUI_USER_GUIDE) and the
 [AI Containment Manual](AI_CONTAINMENT_MANUAL).
+
+## Build with MiniGuardian
+
+- **Plugins in any language.** `mg-plugin new hello --lang python` (or node,
+  rust, apodeixis) creates a plugin that runs inside MiniGuardian's sandbox.
+  It asks for everything it does, and you approve what it may touch at
+  install. AI agents can use installed plugins as tools.
+  - **First plugin:** [Plugin Quickstart](PLUGIN-QUICKSTART), about
+    15 minutes.
+  - **Full guide:** [Open Plugin Developer Manual](OPEN-PLUGIN-DEVELOPER-MANUAL).
+    It covers what MiniGuardian and the Jayce kernel are, building plugins,
+    adding MiniGuardian to existing projects, OS images and servers,
+    commands, how approvals work, and an honest security summary.
+- **`mg-why -- <command>`** explains why any program failed, in any language.
+  It names the file and line, the cause and the processes involved, with
+  secrets masked. See [Explain a failure](EXPLAIN-A-FAILURE).
+
+### Fedora: blank screen after reboot (beta-5 to beta-10)
+
+On Fedora Workstation, beta-5 to beta-10 could stop at a blank screen with a
+cursor after the first reboot. Fixed in beta-11. If it happened to you, boot
+a Fedora live USB, open a terminal, and remove the line the installer added:
+
+```bash
+lsblk -f                                         # find the large btrfs partition, e.g. nvme0n1p3
+sudo mount -o subvol=root /dev/nvme0n1p3 /mnt    # use the partition you found
+sudo sed -i '/^# MiniGuardian sealed deployment — hidepid=2$/{N;/\nproc \/proc proc defaults,hidepid=2 0 0$/d}' /mnt/etc/fstab
+sudo umount /mnt
+```
+
+Reboot, then install the latest beta above (upgrading also removes that line).
 
 ## Uninstall
 
@@ -114,8 +197,13 @@ sudo systemctl daemon-reload
 
 - [Overview](overview): what is implemented, partial and planned
 - [TUI User Guide](TUI_USER_GUIDE), [Error and Recovery Guide](MINIGUARDIAN_ERROR_GUIDE)
+- [Commands manual](TRUST_COMMAND_MANUAL): `mg-explain`, `mg-op`, `mg-fleet`, `mg-pentest` and the TRust terminal
 - [AI Containment Manual](AI_CONTAINMENT_MANUAL), [Governed Tools Reference](GOVERNED_TOOLS_REFERENCE)
 - [Security Features Catalog](SECURITY_FEATURES_CATALOG)
+- [Host supply-chain scan](HOST-SUPPLY-SCAN), [Leak guard](LEAK-GUARD), [Secure updates](SECURE_UPDATES_GUIDE)
+- [Open Plugin Developer Manual](OPEN-PLUGIN-DEVELOPER-MANUAL), [Plugin Quickstart](PLUGIN-QUICKSTART)
+- [Explain a failure (`mg-why`)](EXPLAIN-A-FAILURE), [Write a language file](WRITE-A-LANGUAGE-FILE)
+- [Apodeixis language guide](APODEIXIS_LANGUAGE_GUIDE), [Jayce 1 kHz tick whitepaper](JAYCE_1000HZ_TICK_WHITEPAPER)
 - [Cohost roadmap](ROADMAP_COHOST)
 - Papers: [`docs/papers/`](https://github.com/josealm77/miniguardian-releases/tree/main/docs/papers)
 
@@ -129,9 +217,20 @@ refuses military and weapons use classes by design.
 
 ## License
 
-Proprietary. The beta is licensed under the Jayce Automata Research Source
-License v1.0 (see [`LICENSE`](https://github.com/josealm77/miniguardian-releases/blob/main/LICENSE)): you may run it for personal
-evaluation. Redistribution, modification and commercial use need written
-permission. Weapons use is never permitted.
+Proprietary, under the Jayce Automata Research Source License v1.1 (see
+[`LICENSE`](https://github.com/josealm77/miniguardian-releases/blob/main/LICENSE)). In short:
+- **Run it** for personal use and evaluation.
+- **Ship the official signed packages, unmodified, with your program** or as a
+  dependency of it. This is free for individuals, small organisations and
+  non-commercial programs; larger companies need a commercial licence.
+- **Write plugins:** the open plugin system is open to everyone, and the
+  plugins you write are yours to license and sell.
+- **Changing MiniGuardian itself, or copying its code,** needs written
+  permission.
+- **Weapons use is never permitted.**
+
+MiniGuardian is built with open-source components, which keep their own
+licences. Their notices and licence texts ship in every package
+(`/usr/share/doc/miniguard/THIRD_PARTY_NOTICES.md` and `licenses/`).
 
 Contact: JayceAutomataResearch@proton.me · [www.jayceautomata.com](https://www.jayceautomata.com)

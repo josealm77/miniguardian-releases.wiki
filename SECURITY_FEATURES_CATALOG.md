@@ -3,11 +3,12 @@
 > **Compiled from a full source sweep of the MiniGuardian workspace.**
 > This document catalogs every security feature in the codebase — protection,
 > detection, enforcement, **deception**, and **AI containment** — with the module
-> (file) that implements each one. Companion to `AGENTS.md`,
-> `docs/archive/security_assessment.md`, `docs/design/AI_WORKSPACE_ENVELOPE_SPEC.md`, and
-> `docs/archive/SELF_LEARNING_ARCHITECTURE.md`.
-> Proprietary — Jayce Automata Research Source License v1.0. View/study/run for
-> personal evaluation only; no redistribution/modification/derivatives.
+> (file) that implements each one. Companion to the internal
+> design documents (operator notes, security assessment, workspace envelope
+> specification, self-learning architecture; not published).
+> Proprietary — Jayce Automata Research Source License v1.1. View/study/run for
+> personal evaluation; official packages may be shipped unmodified as a
+> dependency (see `LICENSE`); no modification or derivatives.
 
 ---
 
@@ -39,6 +40,7 @@
 25. [How It All Interlocks](#25-how-it-all-interlocks)
 26. [The Biggest Illusion: Self-Disguise & Probe-Feed](#26-the-biggest-illusion-self-disguise--probe-feed)
 27. [The Alien Bridge: Foreign-Sensor Ingestion](#27-the-alien-bridge-foreign-sensor-ingestion)
+28. [Added in Beta-26 to Beta-31](#28-added-in-beta-26-to-beta-31)
 
 ---
 
@@ -466,9 +468,20 @@ files, network endpoints, verdict, severity) with **edit-distance similarity
 matching** to recall "seen-before" attack shapes, `matches_known_attack`,
 threat-score prediction (`predict_and_update`), component host/risk models, and
 **impossible-state invariants** (`InvariantCheck`: NeverWithCapability,
-NeverCoexist, NeverModified, MaxRisk, MaxCapabilities, Custom). Backed by
-`memory_graph.rs` (JVC-compressed archive, HMAC integrity). This is the learning
-substrate the self-learning feedback loops (§7) feed.
+NeverCoexist, NeverModified, MaxRisk, MaxCapabilities, Custom).
+
+What it does today:
+- **Persisted** at `brain/attack_memory.json` (JVC archive with an HMAC entry),
+  saved every 5 minutes and at shutdown; every save's outcome is shown by
+  `mg-explain` ("attack memory save: ok at …" / "failed …: reason").
+- **Learns with or without the Jayce kernel link.** Each daemon tick's alerts
+  are recorded. (Until 2026-11-07 it learned only while the trust link was
+  connected, so on a host without the sidecar it never learned or saved.)
+- **Acting on a known-pattern match goes through the kernel link** (capability
+  restrict). With the link down the response is logged as "not sent";
+  containing the identified actor locally is not built yet.
+- Restart-proof blocking of what was stopped is the immunity ledger's job
+  (§7.7), not attack memory's.
 
 ### 5.8 Deception in the AI-tool launch path & surfaces
 - `mg_cli_governor` runs **illusion bubble → Apodeixis mission → scorecard**
@@ -590,11 +603,44 @@ evidence into it under pressure.
 - **`updater_safe.rs`** — update-path safety gating (see §10).
 
 ### 7.6 The self-learning feedback loop
-The 4-layer loop **converts every attack into hardening**:
-`1. Attack memory & threat graph` (EWMA scores) → `2. Autonomous escalation`
-(eBPF drop, sandboxing, **deception layer**) → `3. State hardening` (thresholds,
-profiles) → `4. Feedback-driven tuning` (adaptive thresholds, baseline
-rebuilding). Every probe strengthens rather than merely alarms.
+Four layers: `1. Attack memory & threat graph` (EWMA scores, §5.7) →
+`2. Autonomous escalation` (eBPF drop, sandboxing, **deception layer**) →
+`3. State hardening` (thresholds, profiles) → `4. Feedback-driven tuning`
+(adaptive thresholds, baseline rebuilding).
+
+What becomes **lasting** hardening — surviving a restart and matching the same
+attack from another path or name — is exactly what the immunity ledger records
+(§7.7). Everything else in the loop adapts the running daemon only.
+
+### 7.7 Attack immunity (`immunity_ledger.rs`, `exec_gate.rs`, `vault.rs`, `flood_mode.rs`)
+One HMAC-protected store (`brain/immunity.json`) of what was stopped, re-applied
+at every start, matched by **content**, never by name:
+
+| Kind | Recorded when | Next time |
+|---|---|---|
+| `exec` | rooted malware confirmed, ransomware frozen, operator `immunity block-exec` | the exec gate (fanotify `FAN_OPEN_EXEC_PERM`) refuses that payload from any path; system locations and interpreters are never denied |
+| `ip` | network fast-path block, brain block, void-pit deploy (local fallback when the trust link is down) | re-blocked in XDP at start; expires per profile (30 d workstation, 7 d server) |
+| `download` | the owner rejects a quarantined download | the same content arriving again — even under an allow-listed name — is quarantined and decided at once ("rejected before") |
+| `persist_path` | a scheduled job is held | the same job content planted under any name is held and marked "seen before" |
+
+Around it:
+- **Ransomware.** The vault copies a file before a write in the protected
+  folders (chosen with `mg-setup`). A writer — or a script forking one child per
+  file — making 50 overwrites in 5 s is frozen at once. The tick-time rule then
+  confirms (incident) or resumes it. `ransomware restore-since <min> <folder>`
+  puts files back. `ransomware explain <pid>` replays the decision rule step by
+  step.
+- **Flood mode.** When aggregate new connections cross the profile trigger, XDP
+  limits unknown sources to the profile's allowance. Established TCP, known UDP
+  flows, peers that connected before the flood, and the management allowlist
+  always pass. IPv4 only.
+- **Profiles.** `mg-setup` writes `/etc/miniguard/profile.toml` (flood and
+  immunity numbers), layered over `miniguard.toml`. Until one is chosen the
+  system says "profile not chosen".
+- **Proof.** `scripts/mg_repeat_drill.sh` runs each containing scenario, restarts
+  the daemon, and repeats it from a different path/name. Each repeat must be
+  stopped at the first step with a ledger hit (ransomware: files restored
+  byte-for-byte).
 
 ---
 
@@ -759,9 +805,11 @@ verdict from the continuous file monitor used to be silently recorded as a
 `block` from everything else, and the only operator-approval prompt fired once,
 at launch-line evaluation, before the child even spawned. Now a `score_risky`
 verdict during the live session queues (`mg_verdict_queue::push`), fires a
-desktop approval pop-up whose only button opens `sudo -k mg-cli session review`
-(`approval_prompt.rs`), and keeps the session running — resolved from another
-terminal via `sudo mg-cli session review` (or `approve|reject <id>`; listing with
+desktop approval pop-up (`approval_prompt.rs`) with **Approve** / **Deny** (each
+runs `pkexec mg-cli session approve|reject <id>`, so the password decides; a
+group of file actions also gets **Approve all**) and **Review** (a terminal
+running `sudo -k miniguard-status --approvals`), and keeps the session running.
+It can also be resolved from another terminal via `sudo mg-cli session review` (or `approve|reject <id>`; listing with
 `mg-cli session pending` needs no root). Approve/reject are **root-only**
 (SO_PEERCRED): the governed child runs as the session user, so a same-UID gate
 alone let it approve its own items (fixed 2026-09-26). Approve credits the
@@ -831,7 +879,7 @@ The future-proof adapter/registry model, shipped **detection-only** and gated:
 - **Deferred (hard gate)**: cgroup tag move, per-tag egress allowlist, GUI exec
   interception, registry session-state engine. Any egress rule that is host-wide
   or mis-scoped re-creates the opencode infinite-retry loop (R1 violation).
-  `docs/design/AIE_IMPLEMENTATION_RISK.md` lists the catastrophic-failure matrix and
+  The internal rollout risk analysis lists the catastrophic-failure matrix and
   the kill-switch / dry-run / chaos-suite preconditions that must pass first.
 
 ### 9.6 AI aggregation in the daemon
@@ -1108,15 +1156,15 @@ long-press=clear; in-app translation — never TIOCSTI).
   (reads from the socket log ring; needs sudo + socat).
 - **`scripts/build_kernel.sh`** — builds the bare-metal kernel from
   `jayce_kernel_src/`.
-- **SELinux helpers** (`install_selinux_policy.sh`, `fix_selinux_quick.sh` at
-  the repo root) — distro-integration policy installers.
+- **SELinux helpers** (`scripts/selinux/install_selinux_policy.sh`, `fix_selinux_quick.sh`;
+  moved from the repo root in beta-30) — distro-integration policy installers.
 - **`scripts/deploy.sh`** also produces `miniguard-saddle`, `miniguard-status`,
   and bridges; `docker-compose.yml` + `Dockerfile` mount the containerized
-  presence (note the threat-model caveats in `docs/archive/security_assessment.md`:
+  presence (note the threat-model caveats in the internal security assessment:
   `network_mode: host`, `CAP_NET_ADMIN`/`CAP_BPF`, docker.sock mounted ⇒ a
   container daemon compromise ≈ host root — the sealed bare-metal/native path is
   the hardened deployment).
-- **Profile / posture selection** (docs/archive/security_assessment.md §7.5): user-mode vs
+- **Profile / posture selection** (internal security assessment §7.5): user-mode vs
   critical-systems maps to `security_enforcer.enforce_in_suspicious`,
   `exclusions.monitor_only`, sandbox-failure behavior (warn+continue vs abort),
   and sysctl hardening.
@@ -1128,7 +1176,7 @@ long-press=clear; in-app translation — never TIOCSTI).
 ## 14. Cross-Cutting Engineering Contracts
 
 These are the invariants the repo treats as **non-negotiable** (the "security
-contract" in AGENTS.md). Any feature that trades one away is treated as a
+contract" in the internal operator notes). Any feature that trades one away is treated as a
 regression:
 - **Static musl build only** — no dynamic `.so` surface.
 - **Zero warnings** workspace-wide; the full test matrix stays green.
@@ -1155,7 +1203,7 @@ regression:
   admits only decidable ground facts, and `Neq` closes only on ground values.
   "Proof-checked" mission guarantees are sound as of that fix; the residual
   tamper caveat (authoring-time validation of stored theorems) is covered by
-  the seal, not the checker (`docs/archive/security_assessment.md §7.4`).
+  the seal, not the checker (internal security assessment §7.4).
 - **Governance decisions are deterministic only, never LLM-reasoned**: every
   enforcement decision (allow/block/queue-for-review/escalate) comes from a
   rule, a proof-checked mission, a counter crossing a threshold, or a state
@@ -1174,7 +1222,7 @@ regression:
   `scripts/check_no_llm_in_enforcement.sh` (a coarse heuristic: it catches a
   *new* raw LLM-API call appearing in a governed-path file, not an existing
   call's result being newly wired into a decision it wasn't part of before),
-  run as part of "Verify after building anything on top" in `AGENTS.md`.
+  run as part of "Verify after building anything on top" in the internal operator notes.
 
 ---
 
@@ -1330,7 +1378,7 @@ attacker cannot rewrite what it "learned."
 ## 18. The Adapters, Bridges & Shims
 
 Every integration point is deliberate and capability-gated. This is the
-repository's stated "sanctioned ways in" (AGENTS.md).
+repository's stated "sanctioned ways in" (internal operator notes).
 
 ### 18.1 Language adapters (`trust_terminal/.../adapter.rs`, `builtin.rs`)
 A `LanguageAdapter` trait (name, extensions, `detect` confidence, `eval`,
@@ -1912,9 +1960,115 @@ between the unpredictable real world and the provable infrastructure (§8, §14)
 
 ---
 
-*End of catalog and deep dive. Operational run-books: `AGENTS.md`. Threat-model
-peer review + known caveats: `docs/archive/security_assessment.md`, §7.4 (Apodeixis
-proof-checker soundness + seal-tamper caveat), §7.3 (container mode privilege
-posture). AIE spec +
-risk gate: `docs/design/AI_WORKSPACE_ENVELOPE_SPEC.md` and
-`docs/design/AIE_IMPLEMENTATION_RISK.md`.*
+## 28. Added in Beta-26 to Beta-37
+
+Sections 1–27 were swept from the source in October 2026. These features came
+later; each names the release it shipped in.
+
+- **Attack immunity** (`immunity_ledger.rs`, `attack_memory.rs`; beta-27) — every attack
+  MiniGuardian contained is recorded with an exact (never fuzzy) fingerprint and
+  re-applied before the first tick, so a restart, or a crash an attacker forces,
+  does not reopen the door. The repeat of a stopped attack is refused at its
+  first step, under a new name or path. The owner lists and releases entries
+  with `sudo mg-op immunity list | release <id|ip>`.
+- **Open plugins** (`miniguard/src/open_plugins/`, `mg-open-shell`, `mg-plugin`;
+  beta-29) — plugins in any language run in a sandbox with no direct access to
+  files, network or other programs. Every request is checked against what the
+  owner approved at install; reads inside approved folders pass, writes,
+  commands and network ask. Anything a plugin starts ends with its run.
+- **Egress proxy** (`miniguard/src/egress/`; beta-29) — each plugin action gets
+  its own empty network namespace; with approved hosts, it reaches the internet
+  only through MiniGuardian's CONNECT proxy, which allows install-approved hosts,
+  asks about new ones and counts every byte. Governed AI sessions can opt in
+  (`[session_egress]`). A program that goes around the proxy has no network.
+- **`mg-why`** (`why_core/`; beta-29) — explains why a program failed (file and
+  line, cause, processes involved) with secrets masked; deterministic, no model.
+- **Supply Chain Sentinel v2** (`mg-supply audit`; beta-29) — a governed AI
+  session or plugin install is refused when a dependency does not match its
+  pinned checksum (Rust, Python, Node, git). git hooks, fsmonitor and filter
+  programs in a workspace are never executed by the check.
+- **MCP broker runs tools as the caller** (`mg-mcp-broker`; beta-30) — every
+  tool call runs with the rights of the user who made it; only that user or
+  root can approve it.
+- **Leak guard** (`leak_guard.rs`; beta-30) — before a governed AI session
+  publishes anything (`git push`, gists, release uploads), what would leave is
+  scanned: credentials and secrets files are refused outright, the owner's
+  personal information is flagged on the approval pop-up. Deterministic
+  patterns plus the owner's `[leak_guard]` list. See `LEAK-GUARD.md`.
+- **Owner bail-out key for AI privilege levels** (`miniguard-status`
+  Developmental page; *beta-31*) — the owner can raise an agent one privilege
+  level at a time (two presses); every override is written to the audit chain.
+- **Host supply-chain scan** (`mg-supply host-scan`, `mg-supply/src/host/`;
+  *beta-31*) — checks projects, installed tools and system packages against the
+  OSV advisory databases and every system file against what its package
+  installed (`dpkg --verify` / `rpm -V`). Report only: nothing is changed,
+  nothing is sent anywhere. The daemon raises one notice when a scan finds
+  something new. See `HOST-SUPPLY-SCAN.md`.
+- **Stale approval pop-ups ask no password** (`mg-cli session waiting`;
+  *beta-31*) — a pop-up for an item already decided in the TUI or another
+  pop-up says so instead of raising the password prompt.
+- **Dangerous approvals** (`approval_risk.rs`; *beta-32*) — a fixed rule set
+  marks an approval red when it is destructive, runs hidden code, touches
+  credentials, persists, gains root or leaves the sandbox, gives remote
+  control or sends credentials out. A red item shows its reasons (hidden text
+  decoded) and is approved only by typing its name, on every path (pop-up,
+  TUI, `tool:approve`, `mg-cli session approve --confirm`). Approve all,
+  groups, the timed window and auto-approve rules skip it. The TUI colours
+  every row green / yellow / red by what Enter would do.
+- **Campaign memory and antibodies** (`campaign_ledger/`; *beta-33*) — an
+  outside attacker is recognised by the shape of what it goes after and in
+  what order, not its IP or tool, and is never forgotten with time. Once a
+  campaign is contained, each new move becomes an antibody (the shape with
+  names and addresses removed) that catches the next attacker of the same
+  family on first contact; steps made only by programs verified by the
+  package manager cannot match on their own. Silent toward the attacker, one
+  RED ALERT to the owner. Your own devices, LAN and fleet peers are never
+  treated as attackers (except addresses listed in `[campaign]
+  treat_as_outside` for a pentest). Ships in **shadow mode** (reports only).
+  `sudo mg-op campaign list | explain <id> | release <id> | antibodies`.
+- **False-alarm fixes for desktops with Docker, GPUs and updates**
+  (*beta-34 to beta-37*) — container mounts are judged by the real host path;
+  GPU containers, Docker's own helpers, container restarts, `docker build`
+  steps and programs replaced by a package upgrade are no longer reported as
+  attacks. Mounting `/etc`, `/root`, `/boot`, `/dev`, the whole disk or the
+  Docker socket into a container is still caught.
+- **Kernel judge start-up grace** (`kernel_vm.rs`; *beta-37*) — the daemon
+  waits up to 60 s (was 10 s) for the judge VM's first telemetry, so slow
+  machines no longer stay Paranoid in strict mode.
+- **`mg-explain` at a glance** (`scripts/mg_explain.sh`; *beta-37*) — what is
+  holding the current state and why, then one line per part (judge,
+  containment, audit chain, vault, attack memory, trust link, fleet, pentest
+  window, removal plan, held kills), with repeats collapsed and "why" notes.
+- **Fleet peer checks** (`fleet_peer.rs`, `fleet_enroll.rs`,
+  `fleet_discovery.rs`, `mg-fleet`; *beta-37*) — the owner's machines enroll
+  into a fleet with its own certificate authority; they find each other by a
+  signed announcement on the local network (UDP 19878, private addresses
+  only; mutual TLS on TCP 19877 still decides), exchange a signed heartbeat
+  every minute and report a peer that goes silent, changes key, replays,
+  changes build or reports traffic its neighbours did not see. A peer is
+  *suspected* only when two observers agree; no machine acts on another.
+  `sudo mg-op fleet:glance`. Not yet tested across two machines.
+- **Rooted-malware removal plan** (`removal_plan.rs`; *beta-37*) — for
+  confirmed rooted malware (already frozen and blocked), `mg-explain` lists
+  the steps: reinstall the package if a system file was replaced, move an
+  unknown file to quarantine (never delete), the startup entries that would
+  bring it back, the remote addresses it used, and, with signs of
+  kernel-level access, a plain warning to check from outside the system.
+  Suggestions only; MiniGuardian runs none of them.
+- **AI-edit trail** (`ai_edits.rs`; *beta-37*) — every file change attributed
+  to a governed AI session is recorded by the root governor where the AI
+  cannot change or delete it, packed with JVC once the day is closed.
+- **Pentest window** (`pentest_window.rs`, `mg-pentest`; *beta-37*) — a
+  developer feature: needs a licence for this machine signed with the
+  Jayce Automata Research key compiled into the build, plus the owner typing
+  `PENTEST` on a red pop-up. For a limited time, the named tools (containers
+  or one command) may reach only the named targets and their AI model's API;
+  eBPF refuses everything else, every other protection still applies, and
+  what would have been blocked is recorded. Without a licence it does nothing.
+
+---
+
+*End of catalog and deep dive. Operational run-books, the threat-model peer
+review (§7.4 Apodeixis proof-checker soundness + seal-tamper caveat, §7.3
+container-mode privilege posture), the AIE spec and its risk gate are internal
+documents (not published; reviewers and partners can ask for them).*
